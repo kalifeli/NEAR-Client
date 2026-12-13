@@ -42,6 +42,8 @@ This repository contains the **headset app**. Speech recognition runs on a nearb
 3. The smartphone transcribes Italian speech on-device with Whisper and sends back the text.
 4. The headset updates the subtitle panel, which follows the user's head.
 
+The messages exchanged with the server are documented in the NEAR-Server repository ([PROTOCOL_EN.md](https://github.com/kalifeli/NEAR-Server/blob/main/PROTOCOL_EN.md)).
+
 ## Screenshots
 
 | Connecting | Connected | Subtitling |
@@ -75,20 +77,31 @@ This repository contains the **headset app**. Speech recognition runs on a nearb
 ### Usage
 
 1. Start the server from the NEAR app on the smartphone.
-2. Launch NEAR on the headset and wait for the message *"Connesso. In attesa di una conversazione"*.
-3. Press **Avvia trascrizione**: the subtitles appear as the other person speaks.
+2. Launch NEAR on the headset and wait for the message *"Connected. Waiting for a conversation"*.
+3. Press **Start transcription**: the subtitles appear as the other person speaks.
 4. Press the button again to end the session.
 
 ## Project structure
 
 ```text
 Assets/Scripts/
-├── View/          # Subtitle panel (TextMeshPro, pagination)
+├── View/          # Subtitle panel (TextMeshPro, pagination), demo sentences
 ├── ViewModel/     # Current subtitle and connection state
 ├── Model/         # Application messages (type + content)
 ├── Controllers/   # Session flow, start/stop button, microphone
 └── Services/      # Audio capture, stereo→mono conversion, WebSocket
 ```
+
+### Subtitle panel settings
+
+| Setting | Where | Value |
+|---|---|---|
+| Reading time per page | `SubtitlesDisplay` | max(6 s, 2 s + 0.55 s × words) |
+| Panel layout (size, font, position, backplate) | Scene `EcoEyeScene` | Set in the Inspector |
+
+### Testing in the Unity Editor
+
+The Magic Leap 2 microphone is not available in the Editor, so a session cannot start there: the button stays on *"Starting..."*. To check the subtitle panel without the headset, enable the `SubtitleDemoSource` component, which shows example sentences. Disable it again before building.
 
 ## Limitations
 

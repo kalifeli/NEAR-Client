@@ -2,22 +2,38 @@ using System;
 using TMPro;
 using UnityEngine;
 
+/// <summary>
+/// Shows the transcription in the caption panel (TextMeshPro), split into
+/// pages when it does not fit.
+/// </summary>
+/// <remarks>
+/// Each update replaces the whole text. When the text needs more than one
+/// page, each page stays on screen for
+/// <c>max(minimumReadingSeconds, 2 s + secondsPerWord × words)</c>,
+/// then the next one is shown. The last page stays visible during pauses.
+/// Panel size, font and position are set in the scene.
+/// </remarks>
 public class SubtitlesDisplay : MonoBehaviour
 {
-    [SerializeField]
+    [SerializeField, Tooltip("TextMeshPro text of the caption panel")]
     private TMP_Text subtitleText;
 
-    [SerializeField, Min(1f)]
+    [SerializeField, Min(1f), Tooltip("Minimum time each page stays on screen, in seconds")]
     private float minimumReadingSeconds = 6f;
 
-    [SerializeField, Min(0.1f)]
+    [SerializeField, Min(0.1f), Tooltip("Extra reading time per word on the page, in seconds")]
     private float secondsPerWord = 0.55f;
 
+    // Whole text received from the server.
     private string fullText = string.Empty;
+
+    // Text of the page currently shown, used to restart the timer only when the page changes.
     private string displayedPageText = string.Empty;
 
     private int currentPage = 1;
     private int pageCount = 1;
+
+    // Time (unscaled) after which the next page can be shown.
     private float nextPageTime;
 
     private void Awake()
@@ -29,6 +45,7 @@ public class SubtitlesDisplay : MonoBehaviour
             return;
         }
 
+        // Plain text only; pages instead of shrinking or cutting the text.
         subtitleText.richText = false;
         subtitleText.raycastTarget = false;
         subtitleText.enableAutoSizing = false;
@@ -37,6 +54,10 @@ public class SubtitlesDisplay : MonoBehaviour
         ClearSubtitle();
     }
 
+    /// <summary>
+    /// Replaces the text of the panel. An identical text is ignored,
+    /// so the current page and its timer are not reset.
+    /// </summary>
     public void ShowSubtitle(string subtitle)
     {
         if (subtitleText == null)
@@ -57,6 +78,7 @@ public class SubtitlesDisplay : MonoBehaviour
         RefreshPage();
     }
 
+    // Recomputes the pages and starts the reading timer when the shown page changes.
     private void RefreshPage()
     {
         subtitleText.ForceMeshUpdate();
@@ -71,8 +93,8 @@ public class SubtitlesDisplay : MonoBehaviour
 
         string pageText = GetCurrentPageText();
 
-        // Un aggiornamento identico non prolunga il timer.
-        // Se la pagina cambia, concediamo tempo per leggerla.
+        // An identical page does not extend the timer;
+        // a new page gets time to be read.
         if (pageText != displayedPageText)
         {
             displayedPageText = pageText;
@@ -91,6 +113,7 @@ public class SubtitlesDisplay : MonoBehaviour
         }
     }
 
+    // Returns the text of the page currently shown.
     private string GetCurrentPageText()
     {
         TMP_TextInfo info = subtitleText.textInfo;
@@ -124,7 +147,7 @@ public class SubtitlesDisplay : MonoBehaviour
 
     private void Update()
     {
-        // L'ultima pagina resta visibile durante le pause.
+        // The last page stays visible during pauses.
         if (currentPage >= pageCount)
         {
             return;
@@ -141,6 +164,7 @@ public class SubtitlesDisplay : MonoBehaviour
         RefreshPage();
     }
 
+    /// <summary>Empties the panel and resets the pages, for example at the start of a session.</summary>
     public void ClearSubtitle()
     {
         fullText = string.Empty;

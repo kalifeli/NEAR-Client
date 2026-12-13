@@ -1,4 +1,3 @@
-
 using System;
 using System.Threading;
 using System.Threading.Tasks;
@@ -6,10 +5,26 @@ using UnityEngine;
 using UnityEngine.UI;
 using TMPro;
 
-
+/// <summary>
+/// Entry point of the NEAR headset client: connects to the server,
+/// drives the start/stop button and streams the microphone audio.
+/// </summary>
+/// <remarks>
+/// Session flow (see <c>PROTOCOL_EN.md</c> in the NEAR-Server repository):
+/// <list type="number">
+/// <item>the button sends <c>audio_start</c> and shows "Starting...";</item>
+/// <item>on <c>ack: audio_start</c> the microphone starts
+/// (<see cref="RecordController.StartAcquisition"/>);</item>
+/// <item>each PCM block is sent in order as a binary message;</item>
+/// <item>the button stops the microphone, waits for the last block and sends <c>audio_end</c>;</item>
+/// <item>on <c>transcription_final</c> the button is enabled again.</item>
+/// </list>
+/// Server <c>error</c> messages are only logged by <see cref="NearViewModel"/>:
+/// the button is not reset after an error.
+/// </remarks>
 public class WebSocketClient : MonoBehaviour
 {
-    [SerializeField, Tooltip("Con l'Hotspot personale attivo l'iPhone ha sempre 172.20.10.1")]
+    [SerializeField, Tooltip("With the iPhone personal hotspot enabled, the phone is usually 172.20.10.1")]
     private string serverIpAddress = "172.20.10.1";
 
     [SerializeField]
@@ -18,10 +33,10 @@ public class WebSocketClient : MonoBehaviour
     [SerializeField]
     private SubtitlesDisplay subtitlesDisplay;
 
-    [SerializeField, Min(1f), Tooltip("Secondi massimi di attesa per ogni tentativo di connessione")]
+    [SerializeField, Min(1f), Tooltip("Maximum waiting time for each connection attempt, in seconds")]
     private float connectTimeoutSeconds = 5f;
 
-    [SerializeField, Min(1), Tooltip("Numero massimo di tentativi prima di arrendersi")]
+    [SerializeField, Min(1), Tooltip("Maximum number of connection attempts at startup")]
     private int maxConnectAttempts = 10;
 
     private NearViewModel viewModel;
@@ -39,11 +54,10 @@ public class WebSocketClient : MonoBehaviour
 
     private AcquisitionButtonState buttonState = AcquisitionButtonState.NotAvailable;
 
+    // Last audio send; each new block is chained to it to keep the order.
     private Task lastAudioSend = Task.CompletedTask;
 
-
-
-    // Stato bottone UI
+    // States of the start/stop button.
     private enum AcquisitionButtonState
     {
         Idle,
@@ -53,35 +67,38 @@ public class WebSocketClient : MonoBehaviour
         NotAvailable,
     }
 
+    // Updates the state, label and availability of the button.
     private void SetButtonBehaviour(AcquisitionButtonState nuovoStato)
     {
         buttonState = nuovoStato;
 
-        if(startAcquisitionButton == null || startAcquisitionButtonText == null)
+        if (startAcquisitionButton == null || startAcquisitionButtonText == null)
         {
             Debug.Log("[WebSocketClient] ERRORE: riferimento al bottone e/o al testo mancanti");
             return;
         }
 
-        if(nuovoStato == AcquisitionButtonState.Idle)
-        {
-           
-            startAcquisitionButton.interactable = service.isConnected;
-            startAcquisitionButtonText.text = "Avvia trascrizione";
-
-        }else if(nuovoStato == AcquisitionButtonState.Starting)
-        {
-            startAcquisitionButton.interactable = false;
-            startAcquisitionButtonText.text = "Avvio in corso...";
-        }else if(nuovoStato == AcquisitionButtonState.Recording)
+        if (nuovoStato == AcquisitionButtonState.Idle)
         {
             startAcquisitionButton.interactable = service.isConnected;
-            startAcquisitionButtonText.text = "Termina tracrizione";
-        }else if(nuovoStato == AcquisitionButtonState.Stopping)
+            startAcquisitionButtonText.text = "Start transcription";
+        }
+        else if (nuovoStato == AcquisitionButtonState.Starting)
         {
             startAcquisitionButton.interactable = false;
-            startAcquisitionButtonText.text = "Arresto in corso...";
-        }else if(nuovoStato == AcquisitionButtonState.NotAvailable)
+            startAcquisitionButtonText.text = "Starting...";
+        }
+        else if (nuovoStato == AcquisitionButtonState.Recording)
+        {
+            startAcquisitionButton.interactable = service.isConnected;
+            startAcquisitionButtonText.text = "Stop transcription";
+        }
+        else if (nuovoStato == AcquisitionButtonState.Stopping)
+        {
+            startAcquisitionButton.interactable = false;
+            startAcquisitionButtonText.text = "Stopping...";
+        }
+        else if (nuovoStato == AcquisitionButtonState.NotAvailable)
         {
             startAcquisitionButton.interactable = false;
         }
@@ -89,11 +106,10 @@ public class WebSocketClient : MonoBehaviour
 
     private void Awake()
     {
-        if(subtitlesDisplay == null 
-        || startAcquisitionButton == null 
-        || startAcquisitionButtonText == null 
-        ||recordController == null)
-
+        if (subtitlesDisplay == null
+        || startAcquisitionButton == null
+        || startAcquisitionButtonText == null
+        || recordController == null)
         {
             Debug.LogError("[EcoEyeWebSocketClient] Mancano i riferimenti nell'ispector");
 
@@ -113,60 +129,49 @@ public class WebSocketClient : MonoBehaviour
         recordController.RecordingStarted += OnRecordingStarted;
 
         SetButtonBehaviour(AcquisitionButtonState.NotAvailable);
-        
+
         recordController.PcmConversionAvailable += OnPcmConversionAvailable;
     }
 
+    // Connects to the server at startup, retrying up to maxConnectAttempts times.
     private async void Start()
     {
-
         Debug.Log("[EcoEye] WebSocketClient avviato.");
-
-        if(subtitlesDisplay == null)
-        {
-            Debug.LogError("[WebSocket] Riferimento a subTitleDisplay non assegnato");
-            return;
-        }
-
-        // LOG 2: verifica il riferimento ai sottotitoli.
-        Debug.Log("[EcoEye WS] SubtitlesDisplay assegnato: " +
-                  subtitlesDisplay.name);
 
         try
         {
-        
             await ConnectWithRetryAsync(destroyCancellationToken);
-
         }
         catch (OperationCanceledException)
         {
+            // The object is being destroyed (for example when Play mode stops):
+            // the UI may no longer exist, so it is not updated.
             Debug.Log("[EcoEye WS] Tentativi di connessione interrotti (oggetto distrutto).");
-
-            SetButtonBehaviour(AcquisitionButtonState.NotAvailable);
         }
         catch (Exception e)
         {
-            Debug.LogError(
-                "[EcoEye WS] Errore durante la connessione: " + e);
-            
-            SetButtonBehaviour(AcquisitionButtonState.NotAvailable);
+            Debug.LogError("[EcoEye WS] Errore durante la connessione: " + e);
+
+            if (this != null)
+            {
+                SetButtonBehaviour(AcquisitionButtonState.NotAvailable);
+            }
         }
     }
 
+    // Tries to connect up to maxConnectAttempts times, waiting between attempts.
     private async Task ConnectWithRetryAsync(CancellationToken token)
     {
         TimeSpan timeout = TimeSpan.FromSeconds(connectTimeoutSeconds);
 
         for (int attempt = 1; attempt <= maxConnectAttempts; attempt++)
         {
-            // LOG 3: indirizzo verso cui stiamo tentando la connessione.
             Debug.Log($"[EcoEye WS] Tentativo {attempt}/{maxConnectAttempts} verso ws://{serverIpAddress}:{port}/ws");
 
             bool connected = await viewModel.ConnectAsync(serverIpAddress, port, timeout);
 
             if (connected)
             {
-                // LOG 4: connessione riuscita.
                 Debug.Log("[EcoEye WS] Connesso. isConnected = " + service.isConnected);
                 SetButtonBehaviour(AcquisitionButtonState.Idle);
                 return;
@@ -181,36 +186,42 @@ public class WebSocketClient : MonoBehaviour
         }
 
         Debug.LogError($"[EcoEye WS] Server non raggiungibile dopo {maxConnectAttempts} tentativi.");
-        viewModel.SetSubtitle($"Server {serverIpAddress}:{port} non raggiungibile. Controlla IP e server sull'iPhone.");
+        viewModel.SetSubtitle($"Server {serverIpAddress}:{port} unreachable. Check the IP address and the server app on the phone.");
         SetButtonBehaviour(AcquisitionButtonState.NotAvailable);
     }
 
+    // Pause between two connection attempts, in seconds (currently constant).
     private float GetRetryDelaySeconds(int attempt)
     {
         return 2f;
     }
 
+    /// <summary>
+    /// Clears the caption panel and sends <c>audio_start</c>.
+    /// The microphone starts only when the server replies with the ack.
+    /// </summary>
     public async Task StartStreaming()
     {
         subtitlesDisplay.ClearSubtitle();
-        
-        lastAudioSend = Task.CompletedTask; // otteniamo l'ultima attività completata correttamente prima dell'avvio della trasmissione
+
+        // New session: no audio send pending.
+        lastAudioSend = Task.CompletedTask;
 
         NearMessage audio_start = new NearMessage(
             type: NearMessageType.AudioStart,
             content: "pcm_f32le;sample_rate=48000;channels=1"
-           );
+        );
 
         await service.SendMessageAsync(
             audio_start,
             destroyCancellationToken
         );
-
     }
 
+    // Advances the session on ack: audio_start and transcription_final.
     private void onSessionMessageReceived(NearMessage messaggio)
     {
-        if(messaggio == null)
+        if (messaggio == null)
         {
             return;
         }
@@ -222,26 +233,27 @@ public class WebSocketClient : MonoBehaviour
         )
         {
             recordController.StartAcquisition();
-        }else if(messaggio.type == NearMessageType.TranscriptionFinal && buttonState == AcquisitionButtonState.Stopping)
+        }
+        else if (messaggio.type == NearMessageType.TranscriptionFinal && buttonState == AcquisitionButtonState.Stopping)
         {
             SetButtonBehaviour(AcquisitionButtonState.Idle);
         }
     }
 
+    // Stops the microphone, waits for the last audio block and sends audio_end.
     private async Task StopStreaming()
     {
-
         recordController.StopRecording();
 
         await lastAudioSend;
 
-        NearMessage audio_end =  new NearMessage(
+        NearMessage audio_end = new NearMessage(
             NearMessageType.AudioEnd,
             ""
         );
 
         await service.SendMessageAsync(
-            audio_end, 
+            audio_end,
             destroyCancellationToken
         );
     }
@@ -256,6 +268,11 @@ public class WebSocketClient : MonoBehaviour
         SetButtonBehaviour(AcquisitionButtonState.Recording);
     }
 
+    /// <summary>
+    /// Handler of the start/stop button (assigned in the scene, in the
+    /// Button's OnClick list). Starts a session when idle and ends it
+    /// while recording.
+    /// </summary>
     public async void onButtonClick()
     {
         try
@@ -289,6 +306,7 @@ public class WebSocketClient : MonoBehaviour
         }
     }
 
+    // Queues a PCM block after the previous send, so blocks leave in order.
     private async void OnPcmConversionAvailable(byte[] pcmChunk)
     {
         lastAudioSend = SendAudioAfterAsync(
@@ -300,23 +318,22 @@ public class WebSocketClient : MonoBehaviour
         try
         {
             await lastAudioSend;
-
-
         }
-        catch(OperationCanceledException)
+        catch (OperationCanceledException)
         {
-            // L'operazione è stata annullata
+            // The operation was cancelled (object destroyed).
         }
-        catch(Exception e)
+        catch (Exception e)
         {
-            Debug.LogError("[EcoEyeWebSocketClient] Errore nella trasmissione dell'audio PCM16" + e);
-        }   
+            Debug.LogError("[EcoEyeWebSocketClient] Errore nella trasmissione dell'audio PCM float32: " + e);
+        }
     }
 
+    // Waits for the previous send and then sends the new block.
     private async Task SendAudioAfterAsync(
-    Task previousSend,
-    byte[] pcmChunk,
-    CancellationToken cancellationToken)
+        Task previousSend,
+        byte[] pcmChunk,
+        CancellationToken cancellationToken)
     {
         await previousSend;
 
@@ -326,24 +343,17 @@ public class WebSocketClient : MonoBehaviour
         );
     }
 
-    private void Update()
-    {
-        
-    }
-
-
     private void OnDestroy()
     {
-
-        if(recordController != null)
+        if (recordController != null)
         {
             recordController.PcmConversionAvailable -= OnPcmConversionAvailable;
             recordController.RecordingStarted -= OnRecordingStarted;
         }
 
-        if(viewModel != null)
+        if (viewModel != null)
         {
-            if(subtitlesDisplay != null)
+            if (subtitlesDisplay != null)
             {
                 viewModel.SubtitleChanged -= subtitlesDisplay.ShowSubtitle;
             }
@@ -351,11 +361,10 @@ public class WebSocketClient : MonoBehaviour
             viewModel.Dispose();
         }
 
-        if(service != null)
+        if (service != null)
         {
             service.MessageReceived -= onSessionMessageReceived;
             service.Dispose();
         }
-
     }
 }

@@ -1,22 +1,37 @@
 using UnityEngine;
 using System;
+using System.IO;
 using System.Net.WebSockets;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Text;
-using System.IO;
 
+/// <summary>
+/// WebSocket connection to the NEAR server (<c>ws://&lt;ip&gt;:&lt;port&gt;/ws</c>).
+/// </summary>
+/// <remarks>
+/// Sends JSON text messages (<see cref="NearMessage"/>) and binary audio
+/// messages over the same socket. A single semaphore serializes all sends,
+/// because <see cref="ClientWebSocket"/> does not allow concurrent sends.
+/// Received text messages are raised through <see cref="MessageReceived"/>.
+/// </remarks>
 public class WebSocketService : IDisposable
 {
-    
     private ClientWebSocket socket;
 
+    // Size of the receive buffer; longer messages arrive in several fragments.
     private const int BufferSize = 4096;
 
-    private readonly SemaphoreSlim semaphore = new SemaphoreSlim(1,1);
+    // Only one send at a time on the socket.
+    private readonly SemaphoreSlim semaphore = new SemaphoreSlim(1, 1);
 
+    /// <summary>
+    /// Raised for each text message received from the server.
+    /// Invoked on the thread that completes the receive operation.
+    /// </summary>
     public event Action<NearMessage> MessageReceived;
 
+    /// <summary>True when the socket exists and is open.</summary>
     public bool isConnected
     {
         get
@@ -25,10 +40,14 @@ public class WebSocketService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Opens the connection to <c>ws://serverIpAddress:port/ws</c>.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The service is already connected or connecting.</exception>
     public async Task ConnectAsync(
-    string serverIpAddress,
-    int port,
-    CancellationToken cancellationToken)
+        string serverIpAddress,
+        int port,
+        CancellationToken cancellationToken)
     {
         if (socket != null)
         {
@@ -51,6 +70,7 @@ public class WebSocketService : IDisposable
         }
         catch
         {
+            // Release the failed socket so that a new attempt can start.
             newSocket.Dispose();
             if (socket == newSocket)
             {
@@ -63,15 +83,16 @@ public class WebSocketService : IDisposable
           newSocket.State);
     }
 
+    /// <summary>Serializes <paramref name="messaggio"/> to JSON and sends it as a text message.</summary>
+    /// <exception cref="InvalidOperationException">The socket is not connected.</exception>
     public async Task SendMessageAsync(
         NearMessage messaggio,
         CancellationToken cancellationToken
     )
     {
-
-        if(messaggio == null)
+        if (messaggio == null)
         {
-            throw new ArgumentException(nameof(messaggio));
+            throw new ArgumentNullException(nameof(messaggio));
         }
 
         string messaggio_json = JsonUtility.ToJson(messaggio);
@@ -88,13 +109,13 @@ public class WebSocketService : IDisposable
             }
 
             await socket.SendAsync(
-            new ArraySegment<byte>(dati),
-            WebSocketMessageType.Text,                
-            true,
-            cancellationToken
+                new ArraySegment<byte>(dati),
+                WebSocketMessageType.Text,
+                true,
+                cancellationToken
             );
-            
-            Debug.Log("[WebSocket] Tx: " + JsonUtility.ToJson(messaggio));
+
+            Debug.Log("[WebSocket] Tx: " + messaggio_json);
         }
         finally
         {
@@ -102,20 +123,20 @@ public class WebSocketService : IDisposable
         }
     }
 
+    /// <summary>Sends a block of float32 PCM audio as a binary message.</summary>
+    /// <exception cref="InvalidOperationException">The socket is not connected.</exception>
     public async Task SendAudioPcmAsync(
         byte[] audio_pcm,
         CancellationToken cancellationToken
     )
     {
-
         await semaphore.WaitAsync(cancellationToken);
-        
+
         try
         {
             if (!isConnected)
             {
                 throw new InvalidOperationException("WebSocket non connesso!");
-                
             }
 
             await socket.SendAsync(
@@ -124,22 +145,24 @@ public class WebSocketService : IDisposable
                 true,
                 cancellationToken
             );
-            
         }
         finally
         {
             semaphore.Release();
         }
-        
     }
 
-
-
+    /// <summary>
+    /// Receives messages until the server closes the connection, raising
+    /// <see cref="MessageReceived"/> for each complete text message.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">
+    /// The socket is not connected, or the server sent a non-text message.
+    /// </exception>
     public async Task ReceiveMessageAsync(
         CancellationToken cancellationToken
     )
     {
-
         if (!isConnected)
         {
             throw new InvalidOperationException("WebSocket non connesso");
@@ -147,26 +170,26 @@ public class WebSocketService : IDisposable
 
         byte[] buffer = new byte[BufferSize];
 
-
-        while(socket.State == WebSocketState.Open)
+        while (socket.State == WebSocketState.Open)
         {
-            using(var messageBytes = new MemoryStream()){
-
+            using (var messageBytes = new MemoryStream())
+            {
                 WebSocketReceiveResult risultato;
 
+                // A message may arrive in several fragments: collect them all.
                 do
                 {
                     risultato = await socket.ReceiveAsync(
-                        new ArraySegment<byte>(buffer), // da riferimento allo stesso butter. Non ne copia quindi il contenuto.
+                        new ArraySegment<byte>(buffer), // reuses the same buffer, no copy
                         cancellationToken
                     );
 
-                    if(risultato.MessageType == WebSocketMessageType.Close)
+                    if (risultato.MessageType == WebSocketMessageType.Close)
                     {
                         return;
                     }
 
-                    if(risultato.MessageType != WebSocketMessageType.Text)
+                    if (risultato.MessageType != WebSocketMessageType.Text)
                     {
                         throw new InvalidOperationException("Il server ha inviato un messaggio non testuale.");
                     }
@@ -182,17 +205,13 @@ public class WebSocketService : IDisposable
                 string json_message = Encoding.UTF8.GetString(messageBytes.ToArray());
 
                 NearMessage messaggio = JsonUtility.FromJson<NearMessage>(json_message);
-                
-                MessageReceived?.Invoke(messaggio);
-                
-            }
 
+                MessageReceived?.Invoke(messaggio);
+            }
         }
-        
     }
 
-
-
+    /// <summary>Aborts and releases the socket.</summary>
     public void Dispose()
     {
         socket?.Abort();

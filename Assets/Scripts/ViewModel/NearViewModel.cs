@@ -3,12 +3,30 @@ using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
 
-public class NearViewModel: IDisposable
+/// <summary>
+/// Holds the text shown in the caption panel and the connection state.
+/// </summary>
+/// <remarks>
+/// Connects <see cref="WebSocketService"/> to the view: transcription
+/// messages and connection states become the current subtitle, and every
+/// change is raised through <see cref="SubtitleChanged"/>.
+/// Session control (start/stop button, microphone) is handled by
+/// <see cref="WebSocketClient"/>.
+/// </remarks>
+public class NearViewModel : IDisposable
 {
     private readonly WebSocketService service;
+
+    // Cancels the receive loop and pending operations when the view model is disposed.
     private CancellationTokenSource cancellation;
+
+    // Receive loop, running for the whole connection.
     private Task ricezione;
-    public string CurrentSubtitle { get; private set; } = "In attesa di una conversazione ...";
+
+    /// <summary>Text currently shown in the caption panel.</summary>
+    public string CurrentSubtitle { get; private set; } = "Waiting for a conversation...";
+
+    /// <summary>Raised when <see cref="CurrentSubtitle"/> changes.</summary>
     public event Action<string> SubtitleChanged;
 
     public NearViewModel(WebSocketService service)
@@ -17,14 +35,19 @@ public class NearViewModel: IDisposable
         this.service.MessageReceived += OnMessageReceived;
     }
 
+    /// <summary>
+    /// Connects to the server and starts the receive loop.
+    /// The caption panel reports the progress and the outcome.
+    /// </summary>
+    /// <returns><c>true</c> if the connection succeeded within <paramref name="timeout"/>.</returns>
     public async Task<bool> ConnectAsync(string ipAddress, int port, TimeSpan timeout)
     {
         cancellation?.Dispose();
         cancellation = new CancellationTokenSource();
 
-        SetSubtitle($"Connessione a {ipAddress}:{port}...");
+        SetSubtitle($"Connecting to {ipAddress}:{port}...");
 
-        // Token che scade dopo "timeout" oppure quando il ViewModel viene chiuso.
+        // Token cancelled after "timeout" or when the view model is disposed.
         using CancellationTokenSource timeoutCts =
             CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
         timeoutCts.CancelAfter(timeout);
@@ -36,100 +59,122 @@ public class NearViewModel: IDisposable
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
         {
             Debug.LogWarning($"[ViewModel] Timeout: {ipAddress}:{port} non risponde entro {timeout.TotalSeconds} s");
-            SetSubtitle($"Server {ipAddress}:{port} non risponde");
+            SetSubtitle($"Server {ipAddress}:{port} is not responding");
             return false;
         }
         catch (Exception e)
         {
             Debug.LogWarning($"[ViewModel] Connessione a {ipAddress}:{port} fallita: {e.Message}");
-            SetSubtitle($"Connessione a {ipAddress}:{port} fallita");
+            SetSubtitle($"Connection to {ipAddress}:{port} failed");
             return false;
         }
 
-        SetSubtitle("Connesso. In attesa di una conversazione");
+        SetSubtitle("Connected. Waiting for a conversation");
 
-        ricezione = ReceiveAsync(); // chiamato senza await perchè è un'operazione che dura per tutta la durante della connessione
+        // Not awaited: the receive loop lasts for the whole connection.
+        ricezione = ReceiveAsync();
 
         return true;
     }
 
+    /// <summary>
+    /// Sends a <c>ping</c> to the server. Diagnostic helper, used to check
+    /// the connection during development; the reply is shown in the panel.
+    /// </summary>
     public async Task SendPingAsync()
     {
         try
         {
             await service.SendMessageAsync(
-            new NearMessage(
-                NearMessageType.Ping,
-                "ciao"
-            ),
-            cancellation.Token
+                new NearMessage(
+                    NearMessageType.Ping,
+                    "ciao"
+                ),
+                cancellation.Token
             );
 
-        Debug.Log("[WebSocket] Tx: messaggio di Ping inviato correttamente");
-        }catch(Exception e)
+            Debug.Log("[WebSocket] Tx: messaggio di Ping inviato correttamente");
+        }
+        catch (Exception e)
         {
             Debug.LogError("[WebSocket] Errore nella trasmissione del messaggio di Ping:" + e.Message);
         }
-        
     }
 
+    /// <summary>
+    /// Receives messages until the connection ends, then reports in the
+    /// panel whether it was closed by the server or lost.
+    /// The client does not reconnect automatically.
+    /// </summary>
     public async Task ReceiveAsync()
     {
         try
         {
             await service.ReceiveMessageAsync(cancellation.Token);
-            SetSubtitle("Connessione chiusa dal server");
-            
-        }catch(Exception e)
+            SetSubtitle("Connection closed by the server");
+        }
+        catch (Exception e)
         {
             Debug.LogError("[ViewModel] Errore in ricezione: " + e.Message);
-            SetSubtitle("Connessione persa.");
+            SetSubtitle("Connection lost.");
         }
     }
 
+    // Updates the subtitle from the received messages.
+    // ack and error are only logged here; the session flow
+    // (start/stop button) is handled by WebSocketClient.
     private async void OnMessageReceived(NearMessage messaggio)
     {
-        if(messaggio == null)
+        if (messaggio == null)
         {
             Debug.LogWarning("[ViewModel] Rx: messaggio non valido");
             return;
-        }else if(
+        }
+        else if (
             messaggio.type == NearMessageType.Transcription ||
             messaggio.type == NearMessageType.TranscriptionFinal
         )
         {
-            Debug.Log($"[Trascrizione ricevuta] {messaggio.type}: {messaggio.content}"
-);
+            // Each update contains the whole current text: replace, do not append.
+            Debug.Log($"[Trascrizione ricevuta] {messaggio.type}: {messaggio.content}");
             SetSubtitle(messaggio.content);
-            
-        }else if(messaggio.type == NearMessageType.Ping)
+        }
+        else if (messaggio.type == NearMessageType.Ping)
         {
-            Debug.Log("[ViewModel] Pong ricevuto: il server risponde");
+            Debug.Log("[ViewModel] Ping ricevuto: rispondo con un pong");
 
-            // Prepariamo un messaggio PONG
             NearMessage pong = new NearMessage(NearMessageType.Pong, messaggio.content);
 
-            // Inviamo il messaggio
             await service.SendMessageAsync(pong, cancellation.Token);
-
-        }else if(messaggio.type == NearMessageType.Pong){
+        }
+        else if (messaggio.type == NearMessageType.Pong)
+        {
             SetSubtitle(messaggio.content);
             Debug.Log("[WebSocket] Rx: Messaggio di PONG arrivato correttamente");
         }
-        else if(messaggio.type == NearMessageType.Error)
+        else if (messaggio.type == NearMessageType.Ack)
         {
-            Debug.LogWarning("[ViewModel] Errore dal server");
+            Debug.Log("[ViewModel] Ack ricevuto: " + messaggio.content);
+        }
+        else if (messaggio.type == NearMessageType.Error)
+        {
+            Debug.LogWarning("[ViewModel] Errore dal server: " + messaggio.content);
         }
         else
         {
-            Debug.Log("[ViewModel] Tipo non gestito " + messaggio.content);
+            Debug.Log("[ViewModel] Tipo non gestito " + messaggio.type + ": " + messaggio.content);
         }
     }
+
+    /// <summary>
+    /// Sets the text of the caption panel. Raises <see cref="SubtitleChanged"/>
+    /// only if the text changes.
+    /// </summary>
     public void SetSubtitle(string subtitle)
     {
         string newSubtitle = subtitle ?? string.Empty;
 
-        if(newSubtitle == CurrentSubtitle)
+        if (newSubtitle == CurrentSubtitle)
         {
             return;
         }
@@ -139,11 +184,11 @@ public class NearViewModel: IDisposable
         SubtitleChanged?.Invoke(CurrentSubtitle);
     }
 
+    /// <summary>Unsubscribes from the service and cancels pending operations.</summary>
     public void Dispose()
     {
-        service.MessageReceived -= OnMessageReceived; // disicrizione dall'evento MessageReceived
-        cancellation?.Cancel(); // ferma il lavoro di tutte le operazioni che hanno ricevuto il token
-        cancellation?.Dispose(); // libera le risorse che usa internamente
-        
+        service.MessageReceived -= OnMessageReceived;
+        cancellation?.Cancel();
+        cancellation?.Dispose();
     }
 }

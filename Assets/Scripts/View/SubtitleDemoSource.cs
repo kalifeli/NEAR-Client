@@ -1,67 +1,64 @@
 using UnityEngine;
 using System.Collections;
 
+/// <summary>
+/// Shows example sentences in the caption panel, without server or
+/// microphone. Useful to check the panel layout in the Unity Editor.
+/// </summary>
+/// <remarks>
+/// Disabled in the scene by default: enable the component to use it,
+/// and disable it again before building for the headset.
+/// </remarks>
 public class SubtitleDemoSource : MonoBehaviour
 {
-
-    [SerializeField]
+    [SerializeField, Tooltip("Caption panel that receives the example sentences")]
     private SubtitlesDisplay subtitlesDisplay;
 
-    [SerializeField, Min(0.5f)]
+    [SerializeField, Min(0.5f), Tooltip("Seconds between two sentences")]
     private float intervalSeconds = 3f;
 
-    [SerializeField]
+    [SerializeField, Tooltip("Start again from the first sentence after the last one")]
     private bool repeat = true;
 
     private readonly string[] demoMessages = new string[]
     {
-        "Buongiorno, come stai?",
+        "Good morning, how are you?",
 
-        "Benvenuti alla presentazione di EcoEye AR.",
+        "Welcome to the presentation of NEAR.",
 
-        "Questo sistema permette di visualizzare il parlato.",
+        "This system turns speech into text you can read.",
 
-        "I sottotitoli vengono ricevuti in tempo reale.",
+        "Captions are received in real time.",
 
-        "La trascrizione viene elaborata sullo smartphone.",
+        "Speech is transcribed on the smartphone.",
 
-        "Il risultato viene mostrato sui Magic Leap 2."
+        "The result is shown on Magic Leap 2."
     };
 
-
-    // Start is called once before the first execution of Update after the MonoBehaviour is created
     void Start()
     {
-        if(subtitlesDisplay == null)
+        if (subtitlesDisplay == null)
         {
-            Debug.Log("EcoEye AR: Subtitle Display non assegnato");
+            Debug.Log("[SubtitleDemoSource] Subtitle Display non assegnato");
             enabled = false;
             return;
         }
 
-        StartCoroutine(SimulateTrascription());
+        StartCoroutine(SimulateTranscription());
     }
 
-    // Update is called once per frame
-    void Update()
-    {
-        
-    }
-
-
-
-    private IEnumerator SimulateTrascription()
+    // Shows the sentences one after another, every intervalSeconds.
+    private IEnumerator SimulateTranscription()
     {
         do
         {
-            foreach(string message in demoMessages)
+            foreach (string message in demoMessages)
             {
                 subtitlesDisplay.ShowSubtitle(message);
                 Debug.Log(message);
                 yield return new WaitForSeconds(intervalSeconds);
             }
-                
         }
-        while(repeat);
+        while (repeat);
     }
 }
