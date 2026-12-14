@@ -236,6 +236,7 @@ public class WebSocketClient : MonoBehaviour
         }
         else if (messaggio.type == NearMessageType.TranscriptionFinal && buttonState == AcquisitionButtonState.Stopping)
         {
+            subtitlesDisplay.ClearSubtitle();
             SetButtonBehaviour(AcquisitionButtonState.Idle);
         }
     }
